@@ -1,0 +1,785 @@
+% !TEX program = xelatex
+% 데이터베이스체제 텀프로젝트 최종 보고서 (youngb0)
+% XeLaTeX로 컴파일합니다. 그림 파일은 모두 이 폴더에 있습니다.
+\documentclass[11pt,a4paper]{article}
+
+\usepackage{iftex}
+\ifXeTeX\else
+  \errmessage{Compile this file with XeLaTeX. On Overleaf, set the compiler of the project to XeLaTeX}
+  \csname @@end\endcsname
+\fi
+
+\usepackage[hangul]{kotex}         % 한글 (목차, 그림, 표 이름도 한글로 나옵니다)
+% 한글 글꼴: Noto CJK 글꼴이 있으면 쓰고, 없으면 kotex 기본 글꼴(은글꼴)을 씁니다.
+\IfFontExistsTF{Noto Serif CJK KR}{%
+  \setmainhangulfont{Noto Serif CJK KR}
+  \setsanshangulfont{Noto Sans CJK KR}
+  \setmonohangulfont{Noto Sans CJK KR}
+}{}
+
+\usepackage[margin=25mm]{geometry}
+\usepackage{graphicx}              % 그림
+\usepackage{booktabs}              % 표의 가로줄
+\usepackage{tabularx}              % 폭을 맞추는 표
+\usepackage[skip=6pt]{caption}   % 표 제목과 표 사이 간격
+\usepackage{float}                 % 표와 그림을 쓴 자리에 고정
+\usepackage{fvextra}               % SQL 코드 (한글이 섞여도 순서가 바뀌지 않습니다)
+\usepackage[hidelinks]{hyperref}   % 목차와 링크
+
+% SQL 코드 블록 모양: \begin{Verbatim} ... \end{Verbatim}
+\fvset{frame=single, framesep=2mm, fontsize=\small, breaklines=true}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}      % 왼쪽 정렬
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\setcounter{tocdepth}{1}           % 목차에는 장 제목만 보입니다
+
+\title{데이터베이스체제 텀프로젝트 최종 보고서\\[6pt]\large 연구실 공용 GPU 서버 작업 배분 시스템 (gpuq)}
+\author{youngb0 \quad 조정민}
+\date{2026년 12월}
+
+\begin{document}
+\maketitle
+
+\begin{center}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{ll}
+\toprule
+과목 & 데이터베이스체제 (2026년 2학기) \\
+담당 교수 & 경민기 \\
+팀 & youngb0 (1인 팀) \\
+저장소 & \url{https://github.com/YoungB0/2026-DB-youngb0-gpuq} \\
+시연 동영상 & \url{https://youtu.be/5d6122xnPmY} \\
+제출일 & 2026년 12월 20일 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\medskip
+\tableofcontents
+\clearpage
+
+% =====================================================================
+\section{개요}
+
+\subsection{주제와 목적}
+GPU 서버 한 대를 여러 학생이 나눠 쓰는 연구실에서 누가 먼저 쓸지를 정해 주는 작업 대기열 프로그램이다. 학생은 작업을 제출하면서 예상 시간만큼 크레딧을 맡기고, 프로그램은 정해진 규칙대로 GPU를 배정한 뒤 실제로 쓴 만큼만 크레딧을 차감한다. 여러 명이 동시에 요청하거나 프로그램이 중간에 꺼져도 크레딧과 작업 상태가 어긋나지 않게 하는 일은 PostgreSQL의 트랜잭션, 행 잠금, 제약조건이 맡는다.
+
+\subsection{대상과 도입 이유}
+이 보고서는 공용 GPU 서버를 운영하는 연구실의 지도교수와 서버 담당 조교에게 도입을 제안한다고 생각하고 썼다. 메신저나 공유 엑셀로 순번을 정하는 연구실을 가정했고, 이 방식에서 바꾸면 달라지는 점을 표~\ref{tab:why}에 정리했다.
+
+\begin{table}[H]
+\centering\small
+\caption{메신저나 엑셀로 순번을 정할 때와 비교}
+\label{tab:why}
+\begin{tabularx}{\linewidth}{l L L}
+\toprule
+ & 메신저, 공유 엑셀 & gpuq \\
+\midrule
+순서 & 먼저 적은 사람이나 목소리 큰 사람이 먼저 쓴다 & 긴급 승인, 장기 대기, 최근 사용량 순서로 정한다 \\
+독점 & 작업을 여러 개 걸어 두면 막기 어렵다 & 한 사람이 동시에 실행할 수 있는 작업 수를 제한한다 \\
+밀린 이유 & 사람에게 물어봐야 한다 & \texttt{queue} 명령으로 단계와 순번을 바로 본다 \\
+사용 기록 & 따로 적지 않으면 남지 않는다 & 크레딧 거래 내역과 작업 이력이 모두 남는다 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+GPU 서버를 처음 쓰는 신입생은 작업을 내는 \texttt{submit}, 순번을 보는 \texttt{queue}, 잔액을 보는 \texttt{wallet} 세 명령만 알면 된다. 지금은 모의 워커로 동작하므로 실제 GPU를 건드리지 않고 사용법을 연습하는 용도로도 쓸 수 있다.
+
+\subsection{주요 기능}
+\begin{itemize}
+  \item 작업 제출, 취소, 조회와 대기 순번 확인
+  \item 3단계 규칙에 따른 작업 배정, 긴급 신청과 조교 승인
+  \item 완료와 실패에 따른 크레딧 정산, 거래 내역 기록
+  \item 워커가 중단된 작업의 회수와 재배정
+  \item 학기별 크레딧 지급과 마감, 규칙 설정 변경, 사용량 통계, 잔액 감사
+\end{itemize}
+
+\subsection{실행 환경}
+\begin{center}
+\begin{tabularx}{\linewidth}{l L}
+\toprule
+항목 & 내용 \\
+\midrule
+DBMS & PostgreSQL 16 \\
+언어와 버전 & Python 3.10 이상 (3.13에서 테스트) \\
+라이브러리 & psycopg 3 \\
+시연 위치 & 프로그램은 본인 PC(WSL), DB는 실습 서버의 PostgreSQL 16 \\
+자동 테스트 위치 & 별도로 설치한 PostgreSQL 16.15 (테스트 중에 새 DB를 만들어야 하는데 실습 서버에는 생성 권한이 없음) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+GPU 연산은 실제로 하지 않는다. 모의 워커가 \texttt{sim:ok:40} 같은 명령을 받아 시간만 보낸 뒤 결과를 보고한다. 사용자와 과거 작업 기록은 모두 가상 데이터이다.
+
+% =====================================================================
+\section{요구사항과 사용자 시나리오}
+
+\subsection{요구사항}
+전체 요구사항 20개 중 설계에 영향이 큰 11개를 옮겼다. 나머지는 \texttt{youngb0\_spec.xlsx}에 있다.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l L l}
+\toprule
+ID & 요구사항 & 관련 기능 \\
+\midrule
+REQ-01 & 작업을 제출하면 예상 시간만큼 크레딧을 예치하고 대기열에 등록한다. 1크레딧은 GPU 1장을 1분 쓰는 양이다. & FEAT-03 \\
+REQ-02 & 잔액은 0보다 작아질 수 없다. 동시에 여러 작업을 제출해도 마찬가지이다. & FEAT-03 \\
+REQ-03 & 긴급 승인 작업, 오래 기다린 작업, 최근 사용량이 적은 사람의 작업 순서로 배정한다. & FEAT-06, 10 \\
+REQ-04 & 한 작업은 한 워커에만 배정되고, 한 워커는 한 번에 한 작업만 실행한다. & FEAT-10 \\
+REQ-05 & 한 사람이 동시에 실행하는 작업 수와 작업 하나의 예상 시간을 제한한다. & FEAT-03, 10, 14 \\
+REQ-06 & 작업이 끝나면 사용한 만큼만 차감하고 나머지를 돌려준다. & FEAT-12 \\
+REQ-09 & 워커가 중단된 작업은 회수해 대기열로 되돌리고, 시도 횟수를 넘기면 전액 환불한다. & FEAT-11, 13, 14 \\
+REQ-10 & 긴급 신청은 학기당 3회까지이며 조교가 심사한다. 본인 작업은 승인할 수 없다. & FEAT-08, 09 \\
+REQ-12 & 관리자의 변경과 학생의 요청이 겹쳐도 어느 쪽 변경도 사라지지 않는다. & FEAT-17, 18 \\
+REQ-16 & 모든 SQL은 매개변수 바인딩으로 실행한다. & FEAT-01, 05, 21 \\
+REQ-17 & 정산 중에 프로그램이 꺼져도 일부만 반영된 데이터가 남지 않는다. & FEAT-12, 21, 22 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{사용자 시나리오}
+전체 20개 중 네 개를 골랐다. 번호는 \texttt{youngb0\_user-scenario.md}와 같다.
+
+\paragraph{시나리오 1: 작업 제출부터 정산까지 (SC-01, SC-02)}
+학생 lee가 예상 시간 60분짜리 작업을 제출한다. 잔액 1,570에서 60이 예치되어 1,510이 되고 작업은 대기 상태로 등록된다. GPU가 비면 워커가 이 작업을 가져가 실행한다. 작업이 40분 만에 끝나면 40만 차감하고 20을 돌려준다. 최종 잔액은 1,530이다.
+
+\paragraph{시나리오 2 (예외 상황): 잔액이 한 건분인데 두 건을 동시에 제출 (SC-12)}
+학생 choi의 잔액이 60일 때 터미널 두 개에서 60분짜리 작업을 동시에 제출한다. 두 요청이 같은 지갑 행을 고치려 하므로 나중에 온 요청은 앞의 요청이 커밋될 때까지 기다린다. 기다린 뒤에는 잔액이 0으로 바뀌어 있어 조건에 맞지 않고, 잔액 부족 오류를 받는다. 작업은 하나만 등록된다.
+
+\paragraph{시나리오 3 (예외 상황): 조교가 자기 긴급 신청을 승인 (SC-07)}
+조교 ta\_kim도 GPU를 쓰는 학생이다. 마감이 급한 자기 작업에 긴급 신청을 하고 직접 승인하려고 하면 DB의 CHECK 제약조건이 거부한다. 신청은 심사 대기 상태로 남는다.
+
+\paragraph{시나리오 4 (예외 상황): 정산 도중 강제 종료 (SC-17)}
+남은 크레딧을 지갑에 돌려준 직후, 거래 내역을 쓰기 전에 프로세스가 강제로 종료된다. 커밋 전이므로 PostgreSQL이 트랜잭션 전체를 되돌린다. 다시 정산하면 한 번만 반영되고, 한 번 더 보내면 이미 처리된 작업이라는 오류를 받는다.
+
+\subsection{UML 다이어그램}
+관리자는 학생 기능을 모두 쓸 수 있다. 그림을 간단히 하려고 학생과 관리자 기능에 공통인 로그인 확인은 뺐다. 시퀀스 다이어그램에서는 BEGIN부터 COMMIT 또는 ROLLBACK까지가 한 트랜잭션이다.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.62\linewidth]{usecase.pdf}
+  \caption{유스케이스 다이어그램}
+  \label{fig:usecase}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.88\linewidth]{sequence.png}
+  \caption{시퀀스 다이어그램: 작업 제출}
+  \label{fig:sequence}
+\end{figure}
+
+% =====================================================================
+\section{데이터베이스 설계}
+
+테이블은 9개이며 3NF를 기준으로 나누었다. 잔액처럼 일부러 남긴 중복은 정규화 절에 이유를 적었다.
+
+\subsection{ERD}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{youngb0_erd.pdf}
+  \caption{ERD}
+  \label{fig:erd}
+\end{figure}
+
+\subsection{테이블 구성}
+테이블은 9개이다. 표의 타입에서 \texttt{timestamptz}는 시간대를 포함한 시각이고, 기본키의 \texttt{IDENTITY}는 번호를 자동으로 매긴다는 뜻이다.
+
+\begin{table}[H]
+\centering\small
+\caption{app\_user 테이블: 사용자(학생, 관리자)}
+\begin{tabularx}{\linewidth}{l l P{3.9cm} L}
+\toprule
+컬럼 & 타입 & 제약조건 & 설명 \\
+\midrule
+user\_id & bigint IDENTITY & PK & 사용자 번호 \\
+login\_name & text & UNIQUE, NOT NULL, CHECK & 로그인 이름. 영문 소문자, 숫자, 밑줄 3\textasciitilde 30자 \\
+display\_name & text & NOT NULL, CHECK & 표시 이름. 1\textasciitilde 50자 \\
+role & text & NOT NULL, CHECK & STUDENT 또는 ADMIN \\
+password\_hash & text & NOT NULL & scrypt로 만든 비밀번호 해시 \\
+created\_at & timestamptz & NOT NULL & 등록 시각 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{wallet 테이블: 사용자의 학기별 잔액}
+\begin{tabularx}{\linewidth}{l l P{3.9cm} L}
+\toprule
+컬럼 & 타입 & 제약조건 & 설명 \\
+\midrule
+wallet\_id & bigint IDENTITY & PK & 지갑 번호 \\
+user\_id & bigint & FK, NOT NULL & 사용자 (app\_user) \\
+semester\_id & bigint & FK, NOT NULL & 학기 (semester). (user\_id, semester\_id)에 UNIQUE \\
+balance & int & NOT NULL, CHECK~($\ge$~0) & 사용할 수 있는 크레딧 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{gpu 테이블: GPU 장치}
+\begin{tabularx}{\linewidth}{l l P{3.9cm} L}
+\toprule
+컬럼 & 타입 & 제약조건 & 설명 \\
+\midrule
+gpu\_id & smallint IDENTITY & PK & GPU 번호 \\
+label & text & UNIQUE, NOT NULL & 이름 (gpu0\textasciitilde gpu3) \\
+is\_active & boolean & NOT NULL & 사용 가능 여부 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{worker 테이블: GPU마다 하나씩 붙어 작업을 실행하는 프로세스}
+\begin{tabularx}{\linewidth}{l l P{3.9cm} L}
+\toprule
+컬럼 & 타입 & 제약조건 & 설명 \\
+\midrule
+worker\_id & bigint IDENTITY & PK & 워커 번호 \\
+gpu\_id & smallint & FK, UNIQUE, NOT NULL & 담당 GPU (gpu). GPU당 워커 1개 \\
+worker\_name & text & UNIQUE, NOT NULL & 워커 이름 \\
+started\_at & timestamptz & NOT NULL & 시작 시각 \\
+last\_heartbeat\_at & timestamptz & NULL 허용 & 마지막 신호 시각 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{semester 테이블: 학기와 그 학기의 배정 규칙}
+\begin{tabularx}{\linewidth}{l l P{3.9cm} L}
+\toprule
+컬럼 & 타입 & 제약조건 & 설명 \\
+\midrule
+semester\_id & bigint IDENTITY & PK & 학기 번호 \\
+code & text & UNIQUE, NOT NULL, CHECK & 학기 코드 (예: 2026-2) \\
+starts\_on, ends\_on & date & NOT NULL, CHECK, EXCLUDE & 시작일과 종료일. 시작일이 더 빨라야 하고 학기끼리 겹칠 수 없음 \\
+base\_credit & int & NOT NULL, CHECK~($>$~0) & 학기에 지급하는 크레딧 \\
+max\_running\_per\_user & int & NOT NULL, CHECK~($\ge$~1) & 1인 동시 실행 상한 \\
+max\_est\_minutes & int & NOT NULL, CHECK~(1\textasciitilde 1440) & 작업 하나의 최대 예상 시간 \\
+aging\_minutes & int & NOT NULL, CHECK~($>$~0) & 이 시간 이상 기다리면 2단계로 올림 \\
+usage\_window\_days & int & NOT NULL, CHECK~($>$~0) & 최근 사용량을 계산하는 기간 \\
+lease\_seconds & int & NOT NULL, CHECK~($\ge$~10) & 워커의 점유 시간 \\
+max\_attempts & int & NOT NULL, CHECK~($\ge$~1) & 회수 후 재시도 한도 \\
+priority\_limit & int & NOT NULL, CHECK~($\ge$~0) & 학기당 긴급 신청 한도 \\
+version & int & NOT NULL & 낙관적 잠금에 쓰는 번호 \\
+updated\_at & timestamptz & NOT NULL & 설정을 바꾼 시각 \\
+updated\_by & bigint & FK, NULL 허용 & 설정을 바꾼 관리자 (app\_user) \\
+closed\_at & timestamptz & NULL 허용 & 마감 시각. NULL이면 진행 중 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{job 테이블: 작업과 현재 상태}
+\begin{tabularx}{\linewidth}{l l P{3.9cm} L}
+\toprule
+컬럼 & 타입 & 제약조건 & 설명 \\
+\midrule
+job\_id & bigint IDENTITY & PK & 작업 번호 \\
+user\_id, semester\_id & bigint & 복합 FK, NOT NULL & 예치한 지갑. wallet(user\_id, semester\_id) 참조 \\
+title & text & NOT NULL, CHECK & 제목. 1\textasciitilde 100자 \\
+command & text & NOT NULL, CHECK & 워커가 실행할 명령. 1\textasciitilde 500자 \\
+est\_minutes & int & NOT NULL, CHECK~($>$~0) & 예상 시간(분). 예치액과 같음 \\
+status & text & NOT NULL, CHECK & QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED \\
+submitted\_at & timestamptz & NOT NULL & 제출 시각 \\
+worker\_id & bigint & FK, NULL 허용 & 담당 워커 (worker) \\
+started\_at & timestamptz & NULL 허용 & 시작 시각 \\
+lease\_expires\_at & timestamptz & NULL 허용 & 점유 만료 시각 \\
+finished\_at & timestamptz & NULL 허용 & 종료 시각 \\
+attempt\_count & int & NOT NULL, CHECK~($\ge$~0) & 배정된 횟수 \\
+charged\_minutes & int & CHECK, NULL 허용 & 차감한 시간. 0 이상 est\_minutes 이하 \\
+fail\_reason & text & CHECK, NULL 허용 & USER 또는 SYSTEM \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{credit\_ledger 테이블: 크레딧 거래 내역(원장)}
+\begin{tabularx}{\linewidth}{l l P{3.9cm} L}
+\toprule
+컬럼 & 타입 & 제약조건 & 설명 \\
+\midrule
+entry\_id & bigint IDENTITY & PK & 거래 번호 \\
+wallet\_id & bigint & FK, NOT NULL & 지갑 (wallet) \\
+job\_id & bigint & FK, NULL 허용 & 관련 작업 (job). HOLD, RELEASE일 때만 있음 \\
+entry\_type & text & NOT NULL, CHECK & GRANT, HOLD, RELEASE, EXPIRE, ADJUST \\
+amount & int & NOT NULL, CHECK~($\ne$~0) & 변동량. 종류별로 부호가 정해져 있음 \\
+created\_at & timestamptz & NOT NULL & 기록 시각 \\
+created\_by & bigint & FK, NULL 허용 & 처리한 사용자 (app\_user) \\
+memo & text & NULL 허용 & 메모 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{priority\_request 테이블: 긴급 신청과 심사}
+\begin{tabularx}{\linewidth}{l l P{3.9cm} L}
+\toprule
+컬럼 & 타입 & 제약조건 & 설명 \\
+\midrule
+request\_id & bigint IDENTITY & PK & 신청 번호 \\
+job\_id & bigint & UNIQUE, FK, NOT NULL & 작업. 작업당 신청 1건 \\
+requester\_id & bigint & FK, NOT NULL & 신청자. (job\_id, requester\_id)가 job(job\_id, user\_id)를 참조 \\
+reason & text & NOT NULL, CHECK & 사유. 10\textasciitilde 500자 \\
+deadline\_at & timestamptz & NOT NULL, CHECK & 마감 시각. 신청 시각보다 나중 \\
+requested\_at & timestamptz & NOT NULL & 신청 시각 \\
+decision & text & NOT NULL, CHECK & PENDING, APPROVED, REJECTED \\
+decided\_by & bigint & FK, CHECK, NULL 허용 & 심사자 (app\_user). 신청자와 달라야 함 \\
+decided\_at & timestamptz & NULL 허용 & 심사 시각 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{job\_event 테이블: 작업 상태 변경 이력}
+\begin{tabularx}{\linewidth}{l l P{3.9cm} L}
+\toprule
+컬럼 & 타입 & 제약조건 & 설명 \\
+\midrule
+event\_id & bigint IDENTITY & PK & 이력 번호 \\
+job\_id & bigint & FK, NOT NULL & 작업 (job) \\
+from\_status & text & NULL 허용 & 이전 상태. 첫 등록이면 NULL \\
+to\_status & text & NOT NULL & 바뀐 상태 \\
+actor\_type & text & NOT NULL, CHECK & USER, WORKER, SYSTEM \\
+actor\_user\_id & bigint & FK, NULL 허용 & 바꾼 사용자 (app\_user) \\
+worker\_id & bigint & FK, NULL 허용 & 바꾼 워커 (worker) \\
+created\_at & timestamptz & NOT NULL & 변경 시각 \\
+memo & text & NULL 허용 & 메모 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{정규화}
+모든 컬럼은 값 하나만 가지므로 1NF를 만족한다. 기본키가 모두 한 컬럼이고, 복합 후보키가 있는 wallet에서도 balance는 (user\_id, semester\_id) 전체에 종속하므로 2NF를 만족한다. 3NF는 키가 아닌 컬럼끼리의 종속을 없애는 방향으로 테이블을 나누어 맞췄다.
+
+\begin{itemize}
+  \item 예치액은 항상 \texttt{est\_minutes}와 같으므로 job에 따로 저장하지 않았다. 저장하면 \texttt{job\_id} $\to$ \texttt{est\_minutes} $\to$ 예치액의 이행 종속이 생긴다.
+  \item 신청 사유, 마감, 심사자는 작업이 아니라 긴급 신청에 종속한다. job에 넣으면 급하지 않은 작업은 이 칸이 모두 NULL이 되므로 priority\_request로 나누었다.
+  \item 배정 규칙 값은 작업마다 저장하지 않고 semester에 한 번만 두었다.
+  \item GPU 이름은 job에 넣지 않고 \texttt{job.worker\_id} $\to$ \texttt{worker.gpu\_id} $\to$ \texttt{gpu.label}로 찾는다.
+\end{itemize}
+
+알면서 남겨 둔 중복이 세 가지 있다.
+
+\begin{itemize}
+  \item \texttt{wallet.balance}는 거래 내역을 모두 더하면 나오는 값이다. 그런데 잔액을 저장하지 않으면 잠글 행이 없어서 동시에 들어온 두 요청이 모두 통과할 수 있다. 그래서 저장하고, 거래 내역 합계와 같은지 감사 질의(QRY-43)로 확인한다.
+  \item \texttt{priority\_request.requester\_id}는 \texttt{job.user\_id}와 같은 값이다. 신청자와 심사자를 같은 행에 두어야 본인 승인을 CHECK로 막을 수 있어서 남겼다. 두 값이 달라지지 않도록 복합 외래키로 묶었다.
+  \item \texttt{credit\_ledger.wallet\_id}는 작업과 관련된 행이라면 작업에서 찾아갈 수 있다. 하지만 지급, 소멸, 조정처럼 작업이 없는 거래도 있어서 모든 행에 지갑 번호를 저장했다.
+\end{itemize}
+
+\subsection{무결성 제약조건}
+프로그램이 검사를 빠뜨려도 잘못된 데이터가 들어가지 않도록 규칙을 되도록 DB에 넣었다. 다음은 \texttt{schema.sql}에서 일부를 옮긴 것이다.
+
+\begin{Verbatim}
+-- 잔액은 음수가 될 수 없고, 한 학기에 지갑은 하나
+CREATE TABLE wallet (
+    wallet_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id      bigint NOT NULL REFERENCES app_user (user_id),
+    semester_id  bigint NOT NULL REFERENCES semester (semester_id),
+    balance      int    NOT NULL DEFAULT 0 CHECK (balance >= 0),
+    UNIQUE (user_id, semester_id)
+);
+
+-- job: 상태에 따라 NULL이면 안 되는 컬럼
+CHECK (status <> 'RUNNING' OR (worker_id IS NOT NULL
+       AND started_at IS NOT NULL AND lease_expires_at IS NOT NULL)),
+CHECK ((status IN ('SUCCEEDED', 'FAILED', 'CANCELLED'))
+       = (finished_at IS NOT NULL AND charged_minutes IS NOT NULL)),
+CHECK ((status = 'FAILED') = (fail_reason IS NOT NULL))
+
+-- priority_request: 신청자는 작업 주인이어야 하고, 본인 신청은 승인할 수 없음
+FOREIGN KEY (job_id, requester_id) REFERENCES job (job_id, user_id),
+CONSTRAINT ck_no_self_approval
+    CHECK (decided_by IS NULL OR decided_by <> requester_id)
+
+-- 작업 하나에 예치와 반환은 한 번씩, 워커 하나에 실행 중인 작업은 하나
+CREATE UNIQUE INDEX ux_ledger_job_once
+    ON credit_ledger (job_id, entry_type) WHERE job_id IS NOT NULL;
+CREATE UNIQUE INDEX ux_job_running_worker
+    ON job (worker_id) WHERE status = 'RUNNING';
+\end{Verbatim}
+
+작업은 상태에 따라 필요한 값이 다르다. 대기 중이면 담당 워커가 없고 끝나지 않았으면 차감 시간이 없는 것이 정상이다. 그래서 NULL을 허용하되, 상태와 NULL 여부가 맞지 않으면 CHECK가 거부하게 했다.
+
+% =====================================================================
+\section{질의와 인덱스}
+
+기능마다 어떤 함수와 SQL을 쓰는지 번호로 연결했다. 배정할 때마다 실행되는 사용량 집계는 인덱스를 써서 약 9배 빨라졌다.
+
+\subsection{기능, 함수, 질의 대응}
+주요 기능만 옮겼다. 함수는 36개, 질의는 49개이며 전체 목록은 \texttt{youngb0\_spec.xlsx}에 있다.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l l P{4.2cm} L}
+\toprule
+기능 & 함수 & 질의 & 설명 \\
+\midrule
+FEAT-01 & FUNC-01 & QRY-01, 04 & 로그인과 현재 학기 확인 \\
+FEAT-03 & FUNC-05 & QRY-04, 05, 06, 07, 08, 13 & 크레딧 예치와 작업 등록 \\
+FEAT-04 & FUNC-06 & QRY-07, 08, 09, 10 & 작업 취소와 반환 \\
+FEAT-05 & FUNC-07 & QRY-11 & 내 작업 검색 \\
+FEAT-06 & FUNC-09 & QRY-12 & 대기 단계와 순번 조회 \\
+FEAT-08 & FUNC-12 & QRY-04, 15, 16, 17, 18 & 긴급 신청과 학기 한도 확인 \\
+FEAT-09 & FUNC-14 & QRY-20 & 긴급 신청 승인, 거절 \\
+FEAT-10 & FUNC-16 & QRY-04, 08, 16, 21, 22, 23 & 다음 작업을 골라 배정 \\
+FEAT-12 & FUNC-18 & QRY-07, 08, 10, 26 & 완료 정산 \\
+FEAT-13 & FUNC-20 & QRY-07, 08, 10, 27, 28, 29 & 중단된 작업 회수 \\
+FEAT-18 & FUNC-26 & QRY-38 & 규칙 설정 변경 \\
+FEAT-20 & FUNC-31 & QRY-43, 44 & 잔액과 거래 내역 감사 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{주요 질의}
+\paragraph{QRY-05 크레딧 예치}
+잔액을 먼저 읽고 프로그램에서 계산한 뒤 다시 쓰는 대신, 조건을 UPDATE 안에 넣었다. 잔액이 모자라면 0행이 바뀌므로 프로그램은 결과가 있는지만 보면 된다.
+
+\begin{Verbatim}[samepage=true]
+UPDATE wallet
+SET balance = balance - $3
+WHERE user_id = $1 AND semester_id = $2 AND balance >= $3
+RETURNING wallet_id, balance;
+\end{Verbatim}
+
+\paragraph{QRY-21 다음 작업 선택}
+배정 규칙이 ORDER BY에 그대로 들어 있다. 앞에서 최근 사용량(usage)과 실행 중인 작업 수(running)를 구하는 WITH 절은 줄여서 적었다.
+
+\begin{Verbatim}
+WITH cfg AS (...), usage AS (...), running AS (...)
+SELECT j.job_id, j.user_id, j.est_minutes
+FROM job j CROSS JOIN cfg
+LEFT JOIN priority_request pr
+       ON pr.job_id = j.job_id AND pr.decision = 'APPROVED'
+LEFT JOIN usage u   ON u.user_id = j.user_id
+LEFT JOIN running r ON r.user_id = j.user_id
+WHERE j.status = 'QUEUED' AND j.semester_id = $1
+  AND COALESCE(r.n, 0) < cfg.max_running_per_user
+  AND j.job_id <> ALL ($2::bigint[])
+ORDER BY CASE WHEN pr.request_id IS NOT NULL THEN 1      -- 긴급 승인
+              WHEN j.submitted_at <= now()
+                   - make_interval(mins => cfg.aging_minutes) THEN 2  -- 장기 대기
+              ELSE 3 END,                                -- 일반
+         pr.deadline_at NULLS LAST,
+         CASE WHEN pr.request_id IS NULL
+               AND j.submitted_at > now()
+                   - make_interval(mins => cfg.aging_minutes)
+              THEN COALESCE(u.recent_used, 0) ELSE 0 END,  -- 덜 쓴 사람 먼저
+         j.submitted_at, j.job_id
+LIMIT 1
+FOR UPDATE OF j SKIP LOCKED;
+\end{Verbatim}
+
+사용량과 대기 시간에 가중치를 주어 점수를 매기는 방법도 검토했다. 이 방법은 가중치를 왜 그 값으로 정했는지 설명하기 어려워 쓰지 않았다. 단계로 나누면 왜 밀렸는지를 한 문장으로 답할 수 있다.
+
+\paragraph{QRY-43 잔액 감사}
+지갑 잔액과 거래 내역 합계가 다른 행만 찾는다. 결과가 0행이면 정상이다.
+
+\begin{Verbatim}[samepage=true]
+SELECT w.wallet_id, u.login_name, w.balance,
+       COALESCE(SUM(l.amount), 0) AS ledger_sum
+FROM wallet w
+JOIN app_user u ON u.user_id = w.user_id
+LEFT JOIN credit_ledger l ON l.wallet_id = w.wallet_id
+WHERE w.semester_id = $1
+GROUP BY w.wallet_id, u.login_name, w.balance
+HAVING w.balance <> COALESCE(SUM(l.amount), 0);
+\end{Verbatim}
+
+\subsection{인덱스와 실행 계획}
+기본키와 UNIQUE 제약조건이 만드는 인덱스 외에 조회용 인덱스를 8개 만들었다. 자주 쓰는 네 개는 다음과 같다.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l L}
+\toprule
+인덱스 & 만든 이유 \\
+\midrule
+ix\_job\_queue & 배정할 때 대기 중인 작업만 찾는다. 대부분의 작업은 이미 끝난 상태이므로 QUEUED만 담는 부분 인덱스로 만들었다. \\
+ix\_job\_usage & 배정할 때마다 최근 7일 사용량을 계산한다. 필요한 컬럼을 모두 넣어 테이블을 거의 읽지 않게 했다. \\
+ix\_job\_user\_submitted & 내 작업 목록을 최신순으로 보여 준다. \\
+ix\_ledger\_wallet & 지갑별 거래 내역 조회와 감사에 쓴다. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+작업을 배정할 때마다 실행되는 최근 사용량 집계로 인덱스 전후를 비교했다. 실습 서버에 비교용 작업 10,000건을 더 넣어 11,201행으로 만든 뒤 측정했고, 측정이 끝난 뒤 지웠다. 실행 계획은 일부 줄을 줄여서 옮겼다.
+
+\begin{Verbatim}[samepage=true]
+CREATE INDEX ix_job_usage ON job (semester_id, finished_at)
+    INCLUDE (user_id, charged_minutes);
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT j.user_id, SUM(j.charged_minutes) AS recent_used
+FROM job j
+WHERE j.semester_id = $1
+  AND j.finished_at >= now() - make_interval(days => $2)
+GROUP BY j.user_id;
+\end{Verbatim}
+
+\begin{Verbatim}[fontsize=\footnotesize]
+[인덱스 없음]
+HashAggregate (actual time=4.223..4.225 rows=9 loops=1)
+  Buffers: shared hit=204
+  ->  Seq Scan on job j (actual time=0.381..4.006 rows=932 loops=1)
+        Rows Removed by Filter: 10269
+Execution Time: 4.244 ms
+
+[인덱스 있음]
+HashAggregate (actual time=0.407..0.409 rows=9 loops=1)
+  Buffers: shared hit=14
+  ->  Index Only Scan using ix_job_usage on job j
+        (actual time=0.033..0.220 rows=932 loops=1)
+        Heap Fetches: 52
+Execution Time: 0.450 ms
+\end{Verbatim}
+
+인덱스가 없으면 전체 행을 읽고 10,269행을 버린다. 인덱스를 쓰면 읽는 블록이 204개에서 14개로 줄고 실행 시간은 약 9분의 1이 된다. 사용량 합계를 별도 컬럼에 저장하는 반정규화도 검토했지만, 정산, 취소, 회수 때마다 같이 고쳐야 하고 하나라도 빠뜨리면 배정 순서가 틀어진다. 인덱스로 충분히 빨라져서 저장하지 않기로 했다.
+
+\subsection{SQL 인젝션 방지}
+모든 질의는 \texttt{db.py}의 함수 \texttt{q()}를 거쳐 실행된다. SQL 문장과 값을 따로 넘기므로 입력값에 SQL이 들어 있어도 문자열로만 처리된다.
+
+\begin{Verbatim}
+def q(conn, qid: str, *args):
+    params = {f"p{i}": a for i, a in enumerate(args, 1)}
+    cur = conn.execute(_PSYCOPG[qid], params)
+    ...
+
+# 사용 예: 작업 등록
+q1(c, "QRY-06", s.user_id, semester_id, title, command, est_minutes)
+\end{Verbatim}
+
+정렬 기준은 컬럼 이름이라 값으로 바인딩할 수 없다. 이 경우에는 입력값을 SQL에 붙이지 않고 프로그램에 미리 적어 둔 목록(\texttt{SORTS})에서만 고른다.
+
+% =====================================================================
+\section{트랜잭션과 동시성}
+
+동시에 제출해도 잔액을 넘겨 쓰지 않고, 한 작업이 두 워커에 배정되거나 크레딧이 두 번 반환되지 않게 하는 것이 목표였다. 사용한 방법은 조건부 UPDATE, 행 잠금, 정해진 잠금 순서이다.
+
+\subsection{트랜잭션 범위}
+하나라도 빠지면 데이터가 어긋나는 작업끼리 묶었다.
+
+\begin{center}
+\small
+\begin{tabularx}{\linewidth}{l L L}
+\toprule
+트랜잭션 & 묶은 작업 & 이유 \\
+\midrule
+작업 제출 & 잔액 차감, 작업 등록, 거래 내역, 이력 & 크레딧만 빠지고 작업이 없는 상태를 막는다 \\
+작업 배정 & 작업 선택과 잠금, 지갑 잠금, 실행 수 확인, 상태 변경, 이력 & 중복 배정과 상한 초과를 막는다 \\
+완료 정산 & 상태 변경, 남은 크레딧 반환, 거래 내역, 이력 & 반환만 되고 기록이 없는 상태를 막는다 \\
+긴급 신청 & 작업 잠금, 지갑 잠금, 횟수 확인, 신청 등록 & 동시에 신청해 학기 한도를 넘기는 일을 막는다 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+작업을 제출할 때 실행되는 트랜잭션은 다음과 같다. 번호와 금액은 시나리오 1의 값이다.
+
+\begin{Verbatim}[samepage=true]
+BEGIN;
+UPDATE wallet SET balance = balance - 60
+ WHERE user_id = 2 AND semester_id = 1 AND balance >= 60
+RETURNING wallet_id, balance;           -- 0행이면 ROLLBACK
+INSERT INTO job (user_id, semester_id, title, command, est_minutes)
+VALUES (2, 1, 'ResNet 학습', 'sim:ok:40', 60) RETURNING job_id;
+INSERT INTO credit_ledger (...) VALUES (..., 'HOLD', -60, ...);
+INSERT INTO job_event (...) VALUES (..., 'QUEUED', 'USER', ...);
+COMMIT;
+\end{Verbatim}
+
+\subsection{격리 수준}
+기본은 READ COMMITTED이다. 잔액과 작업 상태는 조건부 UPDATE와 행 잠금으로 지키는데, READ COMMITTED에서는 잠금을 기다리던 UPDATE가 앞 트랜잭션이 커밋한 최신 행으로 조건을 다시 검사한다. 그래서 이 수준으로 필요한 규칙을 지킬 수 있다. SERIALIZABLE은 대기열처럼 여러 워커가 같은 데이터를 계속 건드리는 경우 직렬화 실패와 재시도가 많아질 것으로 보고 쓰지 않았다.
+
+감사만 REPEATABLE READ, READ ONLY로 실행한다. 감사는 질의 두 개로 이루어지는데, 그 사이에 정산이 끼어들면 실제로는 맞는 데이터가 틀린 것처럼 보일 수 있기 때문이다.
+
+\subsection{갱신 손실 방지}
+상황에 따라 세 가지 방법을 썼다.
+
+\begin{itemize}
+  \item 잔액은 \texttt{balance = balance - 60}처럼 현재 값을 기준으로 고친다. 관리자의 크레딧 조정과 학생의 제출이 겹쳐도 둘 다 반영된다.
+  \item 작업 배정은 \texttt{FOR UPDATE SKIP LOCKED}로 작업 행을 잠근다. 다른 워커가 잠근 행은 기다리지 않고 건너뛰므로 워커마다 다른 작업을 가져간다.
+  \item 규칙 설정은 사람이 값을 보고 고민한 뒤 저장하므로 그동안 잠금을 잡고 있을 수 없다. \texttt{version}을 같이 읽어 두었다가, 저장할 때 번호가 그대로일 때만 고치는 낙관적 잠금을 썼다. 다른 관리자가 먼저 바꿨다면 충돌 오류를 낸다.
+\end{itemize}
+
+\subsection{교착 상태 처리}
+여러 행을 잠글 때는 항상 \texttt{job}, \texttt{wallet}, \texttt{semester} 순서로 잠근다. 같은 테이블의 여러 행은 번호가 작은 것부터 잠근다.
+
+이 규칙은 설계를 검증하다가 교착이 생길 수 있는 경로를 찾으면서 정했다. 처음에는 긴급 신청이 지갑을 먼저 잠그고 신청 행을 넣었다. 그런데 신청 행을 넣을 때 외래키 검사가 작업 행에도 잠금을 건다. 배정은 반대로 작업을 먼저 잠그고 지갑을 잠그므로, 같은 학생의 같은 작업에서 둘이 겹치면 서로를 기다리게 된다. 긴급 신청도 작업부터 잠그도록 바꾸어 해결했다.
+
+규칙의 효과는 두 요청이 잠금 사이에 0.3초씩 쉬게 해서 일부러 겹치게 만든 뒤 확인했다.
+
+\begin{center}
+\small
+\begin{tabular}{l c c}
+\toprule
+잠금 순서 & 시도 & 교착 \\
+\midrule
+규칙대로 (job $\to$ wallet) & 20회 & 0건 \\
+반대로 (wallet $\to$ job) & 5회 & 5건 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+그래도 교착이 생기면 PostgreSQL이 한쪽을 취소하고(오류 코드 40P01), 프로그램은 롤백한 뒤 잠깐 기다렸다가 최대 3번까지 다시 시도한다.
+
+\subsection{실패 시 롤백}
+모든 변경은 트랜잭션 실행 함수 \texttt{run\_tx()} 안에서 일어난다. 함수 안에서 예외가 나면 ROLLBACK되고, 프로세스가 죽어 연결이 끊기면 서버가 커밋되지 않은 변경을 되돌린다.
+
+\begin{Verbatim}
+while True:
+    try:
+        with conn.transaction():      # 예외가 나면 ROLLBACK
+            ...
+            return fn(conn)
+    except RETRYABLE:                 # 교착, 직렬화 실패
+        attempt += 1
+        if attempt > retries:
+            raise
+        time.sleep(0.05 * attempt + random.random() * 0.05)
+\end{Verbatim}
+
+같은 정산을 두 번 보내도 한 번만 반영된다. 완료 처리가 \texttt{status = 'RUNNING'}인 행만 바꾸므로 두 번째 요청은 0행이 되고, 부분 UNIQUE 인덱스 \texttt{ux\_ledger\_job\_once}가 반환 기록이 두 번 들어가는 것을 막는다.
+
+% =====================================================================
+\section{테스트 결과}
+
+테스트 20개가 모두 통과했고, 시연 중에 실행한 감사는 모두 불일치 0건이었다.
+
+\subsection{테스트 명세와 결과}
+테스트는 스크립트(\texttt{tests/run\_tests.py})로 실행했다. 20개 중 12개를 옮겼다.
+
+\begin{center}
+\footnotesize
+\begin{tabularx}{\linewidth}{l P{1.5cm} L L L c}
+\toprule
+ID & 요구사항 & 입력 & 기대 결과 & 실제 결과 & 통과 \\
+\midrule
+TEST-01 & REQ-01, 06 & 예상 30분 작업을 20분 만에 완료 & 예치 30, 반환 10, 잔액 20 감소 & 예치 30, 반환 10, 잔액 1,570에서 1,550 & O \\
+\addlinespace
+TEST-02 & REQ-02 & 잔액 50에서 100분 작업 제출 & 잔액 부족 오류, 데이터 변화 없음 & 오류 발생, 잔액 50 유지, 추가된 행 없음 & O \\
+\addlinespace
+TEST-03 & REQ-05, 16 & 예상 시간 0분과 721분, 제목에 SQL 입력 & 시간은 거부, 제목은 글자로 저장 & 둘 다 거부, 제목 그대로 저장, job 테이블 유지 & O \\
+\addlinespace
+TEST-04 & REQ-02 & 잔액 60에서 60분 작업 2건 동시 제출 & 1건만 성공, 잔액 0 & 성공 1건, 실패 1건, 잔액 0 & O \\
+\addlinespace
+TEST-05 & REQ-04 & 워커 4개가 동시에 배정 요청 & 서로 다른 작업 4개 배정 & 서로 다른 작업 4개, 워커당 1건 & O \\
+\addlinespace
+TEST-06 & REQ-03 & 긴급, 장기 대기, 일반 작업을 섞어 제출 & 긴급, 장기 대기, 사용량 적은 순 & 기대한 순서대로 배정, 조회한 순번과 일치 & O \\
+\addlinespace
+TEST-08 & REQ-10 & 조교가 본인 신청을 승인 & 제약조건 위반 오류 & ck\_no\_self\_approval 오류, 심사 대기 유지 & O \\
+\addlinespace
+TEST-11 & REQ-07, 09 & 워커 강제 종료 후 회수 (재시도 한도 2회로 설정) & 대기열 복귀, 한도를 넘으면 전액 환불 & 1회째 대기열 복귀, 2회째 실패 처리와 30 환불 & O \\
+\addlinespace
+TEST-12 & REQ-06, 17 & 정산 도중 강제 종료 후 정산 2번 & 종료 직후 변화 없음, 1번만 반영 & 잔액 1,540 유지, 재정산 후 1,555, 2번째는 거부 & O \\
+\addlinespace
+TEST-13 & REQ-12 & 관리자 2명이 설정을 동시에 변경 & 1건 성공, 1건 충돌 오류 & 성공 1건, 충돌 1건, 값이 섞이지 않음 & O \\
+\addlinespace
+TEST-15 & REQ-03, 10 & 긴급 신청과 배정을 동시에 실행 & 규칙을 지키면 교착 0건 & 20회 중 0건, 순서를 뒤집으면 5회 중 5건 & O \\
+\addlinespace
+TEST-18 & REQ-18 & 11,200행에서 인덱스 전후 비교 & Index Only Scan으로 바뀌고 블록 수 감소 & 읽은 블록 204개에서 13개로 감소 & O \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{시연 상황별 결과}
+시연은 실습 서버 DB에서 실행했고, 장면마다 DB를 초기화한 뒤 시작했다. 같은 명령을 README에 적어 두었다.
+
+\paragraph{정상 실행과 결과 검증}
+시나리오 1을 그대로 실행했다. 거래 내역에 HOLD -60과 RELEASE +20이 남았고 잔액은 1,530이 되었다. 감사 명령으로 지갑 9개와 작업 1,201개를 검사한 결과 불일치는 0건이었다.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{demo_normal.png}
+  \caption{정상 실행: 제출, 실행, 정산, 감사}
+  \label{fig:demo-normal}
+\end{figure}
+
+\paragraph{동시 트랜잭션}
+잔액 60에서 60분 작업 두 개를 동시에 제출하니 하나만 성공했다. 취소와 완료 보고를 동시에 보내면 먼저 커밋된 쪽만 반영되고 반환은 한 번만 일어났다. 잠금 순서를 지켰을 때 교착은 10회 중 0건, 뒤집었을 때는 3회 중 3건이었다. 워커 4개는 서로 다른 작업 4개를 가져갔다.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{demo_concurrent.png}
+  \caption{동시 제출, 취소와 완료의 경쟁, 교착 비교, 동시 배정}
+  \label{fig:demo-concurrent}
+\end{figure}
+
+\paragraph{잘못된 입력}
+예상 시간 721분은 허용 범위를 벗어나 거부되었다. 제목에 넣은 \texttt{DROP TABLE} 문장은 실행되지 않고 글자로 저장되었다. 조교가 자기 긴급 신청을 승인하려 하자 CHECK 제약조건이 막았다.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{demo_invalid.png}
+  \caption{범위를 벗어난 값, SQL 인젝션, 본인 승인}
+  \label{fig:demo-invalid}
+\end{figure}
+
+\paragraph{실행 중 중단(롤백)}
+정산 트랜잭션에서 15를 지갑에 돌려준 직후 프로세스를 강제로 종료했다. 작업은 RUNNING, 잔액은 1,540으로 정산 전과 같았다. 다시 정산하자 잔액이 1,555가 되었고, 한 번 더 보낸 정산은 거부되었다.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\linewidth]{demo_crash.png}
+  \caption{정산 도중 강제 종료와 재정산}
+  \label{fig:demo-crash}
+\end{figure}
+
+% =====================================================================
+\section{결론}
+
+누가 먼저 GPU를 쓸지를 세 단계 규칙으로 정하고, 그 규칙을 SQL 정렬식과 제약조건으로 옮겼다. 요청이 동시에 몰리거나 잘못된 값이 들어오거나 프로그램이 도중에 꺼져도 크레딧과 작업 상태가 맞는 것을 테스트와 시연으로 확인했다.
+
+\subsection{한계}
+\begin{itemize}
+  \item 최근에 많이 쓴 사람이 뒤로 밀린다. 연구를 열심히 하는 사람일수록 불리할 수 있다. 3시간 넘게 기다리면 순서를 올려 주지만, 이 기준이 적당한지는 실제로 운영해 봐야 안다.
+  \item GPU 연산을 실제로 하지 않는다. 배정과 정산은 확인했지만 실제 학습 작업을 돌려 보지는 못했다.
+  \item GPU 여러 장을 한 작업에 묶어 쓰는 경우는 다루지 않았다.
+  \item 명령어로만 쓸 수 있고 화면이 없다.
+\end{itemize}
+
+\subsection{실제 연구실에서 쓰려면}
+발표 때 받은 의견을 바탕으로 다음 단계를 정리했다. 아래 내용은 설계만 한 것이고 구현하지 않았다.
+
+\paragraph{SSH로 실제 GPU 서버에 연결}
+지금 워커는 \texttt{run\_job()} 함수에서 시간만 보낸다. 이 부분을 SSH로 GPU 서버에 접속해 명령을 실행하는 코드로 바꾸고, 학습 코드와 결과 파일은 SFTP로 주고받으면 된다. 배정, 점유 연장, 정산은 DB에서 처리하므로 그대로 쓸 수 있다. 다만 워커의 연결이 끊겨도 GPU 서버의 프로세스는 계속 돌 수 있다. 작업을 회수해 다시 배정하기 전에 원래 프로세스가 끝났는지 확인하는 절차가 필요하다. 사용자가 입력한 명령을 그대로 실행하는 것도 위험하므로 컨테이너 같은 격리된 환경에서 돌려야 한다.
+
+\paragraph{서버 여러 대로 확장}
+서버 테이블을 추가하고 GPU가 어느 서버에 있는지 연결한다. GPU 메모리가 작업에 맞는 서버를 고르는 조건은 QRY-21의 WHERE에 넣고, 순서를 정하는 ORDER BY는 바꾸지 않는다.
+
+\begin{Verbatim}
+-- 설계안 (구현하지 않음)
+CREATE TABLE server (
+    server_id  smallint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    hostname   text    NOT NULL UNIQUE,
+    ssh_port   int     NOT NULL DEFAULT 22 CHECK (ssh_port BETWEEN 1 AND 65535),
+    is_active  boolean NOT NULL DEFAULT true
+);
+ALTER TABLE gpu ADD COLUMN server_id smallint REFERENCES server (server_id);
+ALTER TABLE gpu ADD COLUMN memory_gb int CHECK (memory_gb > 0);
+ALTER TABLE job ADD COLUMN min_memory_gb int NOT NULL DEFAULT 0
+    CHECK (min_memory_gb >= 0);
+\end{Verbatim}
+
+\paragraph{AI를 어디에 쓸 것인가}
+배정 순서를 AI가 정하게 하는 것은 맞지 않다고 봤다. 왜 밀렸는지 설명할 수 없게 되기 때문이다. 대신 예상 시간을 추천하는 데에는 쓸 만하다. 지금은 학생이 예상 시간을 직접 적는데, 넉넉하게 적으면 그만큼 크레딧이 묶인다. job 테이블에 예상 시간과 실제 사용 시간이 함께 쌓이므로 이 기록으로 추천값을 만들 수 있다. 먼저 사용자별 평균 비율 같은 간단한 계산으로 시작하고, AI 모델이 그보다 정확할 때만 쓰는 것이 좋다. 사용 여부는 다른 규칙처럼 학기 설정에 두어 관리자가 켜고 끄게 한다.
+
+% =====================================================================
+\appendix
+\section{저장소와 시연 동영상}
+\begin{itemize}
+  \item 저장소: \url{https://github.com/YoungB0/2026-DB-youngb0-gpuq}
+  \item 시연 동영상: \url{https://youtu.be/5d6122xnPmY}
+\end{itemize}
+
+\end{document}

@@ -1,0 +1,112 @@
+---
+title: youngb0 · 연구실 공용 GPU 서버 작업 배분 시스템 (gpuq) ERD v2 — PostgreSQL 16, 3NF
+---
+erDiagram
+    app_user {
+        bigint user_id PK
+        text login_name UK "NOT NULL, 형식 CHECK"
+        text display_name "NOT NULL"
+        text role "NOT NULL, STUDENT|ADMIN"
+        text password_hash "NOT NULL, scrypt"
+        timestamptz created_at "NOT NULL"
+    }
+    semester {
+        bigint semester_id PK
+        text code UK "NOT NULL, 예: 2026-2"
+        date starts_on "NOT NULL, < ends_on"
+        date ends_on "NOT NULL, 기간 겹침 금지(EXCLUDE)"
+        int base_credit "학기 지급 크레딧 > 0"
+        int max_running_per_user "1인 동시 실행 상한 >= 1"
+        int max_est_minutes "작업 최대 예상 시간 1~1440"
+        int aging_minutes "장기 대기 승격 기준 > 0"
+        int usage_window_days "최근 사용량 기간 > 0"
+        int lease_seconds "워커 점유 시간 >= 10"
+        int max_attempts "재시도 한도 >= 1"
+        int priority_limit "학기당 긴급 신청 한도 >= 0"
+        int version "낙관적 잠금"
+        timestamptz updated_at "NOT NULL"
+        bigint updated_by FK "→ app_user, NULL 허용"
+        timestamptz closed_at "학기 마감 시각, NULL = 진행 중"
+    }
+    wallet {
+        bigint wallet_id PK
+        bigint user_id FK "→ app_user, UK(user_id, semester_id)"
+        bigint semester_id FK "→ semester"
+        int balance "NOT NULL, CHECK >= 0"
+    }
+    gpu {
+        smallint gpu_id PK
+        text label UK "NOT NULL"
+        boolean is_active "NOT NULL"
+    }
+    worker {
+        bigint worker_id PK
+        smallint gpu_id FK,UK "→ gpu, GPU당 워커 1개"
+        text worker_name UK "NOT NULL"
+        timestamptz started_at "NOT NULL"
+        timestamptz last_heartbeat_at
+    }
+    job {
+        bigint job_id PK
+        bigint user_id FK "(user_id, semester_id) → wallet"
+        bigint semester_id FK "(user_id, semester_id) → wallet"
+        text title "NOT NULL, 1~100자"
+        text command "NOT NULL, 모의 명령"
+        int est_minutes "NOT NULL, > 0 (예치액 = est × 1)"
+        text status "NOT NULL, QUEUED|RUNNING|SUCCEEDED|FAILED|CANCELLED"
+        timestamptz submitted_at "NOT NULL"
+        bigint worker_id FK "→ worker, RUNNING이면 NOT NULL"
+        timestamptz started_at "RUNNING이면 NOT NULL"
+        timestamptz lease_expires_at "RUNNING이면 NOT NULL"
+        timestamptz finished_at "종료 상태면 NOT NULL"
+        int attempt_count "NOT NULL, >= 0"
+        int charged_minutes "0~est_minutes, 종료 상태면 NOT NULL"
+        text fail_reason "USER|SYSTEM, FAILED일 때만"
+    }
+    credit_ledger {
+        bigint entry_id PK
+        bigint wallet_id FK "→ wallet, NOT NULL"
+        bigint job_id FK "→ job, HOLD·RELEASE일 때만 NOT NULL"
+        text entry_type "GRANT|HOLD|RELEASE|EXPIRE|ADJUST"
+        int amount "<> 0, 유형별 부호 CHECK"
+        timestamptz created_at "NOT NULL"
+        bigint created_by FK "→ app_user"
+        text memo
+    }
+    priority_request {
+        bigint request_id PK
+        bigint job_id FK,UK "(job_id, requester_id) → job(job_id, user_id)"
+        bigint requester_id FK "신청자 = 작업 주인(복합 FK)"
+        text reason "NOT NULL, 10~500자"
+        timestamptz deadline_at "NOT NULL, > requested_at"
+        timestamptz requested_at "NOT NULL"
+        text decision "PENDING|APPROVED|REJECTED"
+        bigint decided_by FK "→ app_user, CHECK <> requester_id"
+        timestamptz decided_at "PENDING이면 NULL"
+    }
+    job_event {
+        bigint event_id PK
+        bigint job_id FK "→ job, NOT NULL"
+        text from_status
+        text to_status "NOT NULL"
+        text actor_type "USER|WORKER|SYSTEM"
+        bigint actor_user_id FK "→ app_user"
+        bigint worker_id FK "→ worker"
+        timestamptz created_at "NOT NULL"
+        text memo
+    }
+
+    app_user ||--o{ wallet : "보유한다"
+    semester ||--o{ wallet : "학기별로 발급한다"
+    wallet ||--o{ job : "예치한다"
+    wallet ||--o{ credit_ledger : "변동을 기록한다"
+    job |o--o{ credit_ledger : "예치·반환 (작업당 HOLD·RELEASE 각 1건)"
+    gpu ||--o| worker : "실행한다"
+    worker |o--o{ job : "실행한다 (워커당 RUNNING 1건)"
+    job ||--o| priority_request : "긴급 신청한다"
+    app_user |o--o{ priority_request : "심사한다 (decided_by)"
+    job ||--o{ job_event : "상태 이력"
+    worker |o--o{ job_event : "보고한다"
+    app_user |o--o{ job_event : "행위자"
+    app_user |o--o{ semester : "설정을 변경한다"
+    app_user |o--o{ credit_ledger : "기록자"
