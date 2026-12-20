@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+# 사용법: ./gpuq <명령> --as <로그인 이름> ...   (접속 정보: 환경변수 GPUQ_DSN)
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PYTHONPATH="$HERE/src${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m gpuq "$@"

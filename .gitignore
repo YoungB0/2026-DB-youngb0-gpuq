@@ -1,0 +1,27 @@
+# 접속 정보
+.env
+.pgpass
+
+# 파이썬
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# LaTeX 중간 파일
+*.aux
+*.log
+*.out
+*.toc
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.xdv
+
+# 시연 동영상은 링크로 제출
+*.mp4
+
+# OS, 편집기
+.DS_Store
+.vscode/
+.idea/
