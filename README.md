@@ -143,7 +143,7 @@ python scripts/explain_compare.py --index ix_job_usage --extra 10000
 python tests/run_tests.py
 ```
 
-명세서의 TEST-01~20을 실행하고 결과를 `tests/results.md`에 저장합니다. 테스트마다 DB를 초기화하므로 보관할 데이터가 있는 DB에서는 실행하지 마세요. TEST-20은 새 DB를 만들었다 지우기 때문에 DB 생성 권한이 필요합니다.
+명세서의 TEST-01~20을 실행하고 결과를 `tests/results.md`에 저장합니다. 테스트마다 DB를 초기화하므로 보관할 데이터가 있는 DB에서는 실행하지 마세요. TEST-20은 새 DB를 만들었다 지우기 때문에 DB 생성 권한이 필요합니다. 권한이 없으면 `python tests/run_tests.py 01 04 15`처럼 번호를 골라 실행합니다.
 
 ## 폴더 구조
 

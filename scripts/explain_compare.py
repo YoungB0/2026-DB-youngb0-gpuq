@@ -8,6 +8,8 @@
 import argparse
 import sys
 
+from psycopg import sql
+
 from _common import connect
 
 sys.path.insert(0, __import__("_common").ROOT.__str__() + "/src")
@@ -43,7 +45,7 @@ def explain_compare(index="ix_job_usage", extra=10000, days=7, keep=False, log=p
     with_idx = plan(ac, sid, days)
     tx = connect(autocommit=False)
     try:
-        tx.execute(f"DROP INDEX {index}")
+        tx.execute(sql.SQL("DROP INDEX {}").format(sql.Identifier(index)))
         plan(tx, sid, days)
         without_idx = plan(tx, sid, days)
     finally:

@@ -89,7 +89,7 @@ flowchart TB
 | 중단·롤백 | SC-16, SC-17 | 실행 중 중단(롤백) |
 | 관리자 | SC-18 ~ SC-20 | 재현·통계·감사 |
 
-> 실행 예시의 `./gpuq`는 Python CLI입니다. 모든 명령은 `--as <로그인 이름>`으로 사용자를 지정하고 비밀번호를 입력받습니다(예시에서는 비밀번호 줄을 생략). 숫자는 `seed.sql` 기준 예시입니다.
+> 실행 예시의 `./gpuq`는 Python CLI입니다. 모든 명령은 `--as <로그인 이름>`으로 사용자를 지정하고 비밀번호를 입력받습니다(예시에서는 비밀번호 줄을 생략). 숫자는 `seed.sql` 기준 예시이고, 워커의 시작 메시지는 생략했습니다. 최근 사용량은 초기 데이터를 넣은 시각에 따라 조금 달라집니다.
 
 ### SC-01. 작업 제출
 
@@ -132,7 +132,7 @@ Password:
 
 ```bash
 $ ./gpuq worker run gpu0 --once
-[worker-gpu0] 배정: 작업 1201번 (lee, 단계 3, 예상 60분)
+[worker-gpu0] 배정: 작업 1201번 (user_id=2, 예상 60분, 시도 1, 명령 sim:ok:40)
 [worker-gpu0] 완료: 작업 1201번 · 사용 40분 · 반환 20
 ```
 
@@ -153,10 +153,11 @@ $ ./gpuq worker run gpu0 --once
 **실행 예시**
 
 ```bash
-$ ./gpuq jobs --as lee --status SUCCEEDED --keyword resnet --since 2026-11-23 --sort submitted --page 1
- job_id | title       | status    | est | charged | submitted
---------+-------------+-----------+-----+---------+------------------
-   1201 | ResNet 학습 | SUCCEEDED |  60 |      40 | 2026-11-30 15:20
+$ ./gpuq jobs --as lee --status SUCCEEDED --keyword resnet --sort submitted --page 1
+ job_id | title       | status    | est | charged | submitted        | finished         | priority
+--------+-------------+-----------+-----+---------+------------------+------------------+----------
+ 1201   | ResNet 학습 | SUCCEEDED | 60  | 40      | 2026-12-20 21:55 | 2026-12-20 21:55 |
+(1행)
 $ ./gpuq wallet --as lee
 학기 2026-2 · 잔액 1,530 · 예치 중 0 · 학기 지급 6,000
 ```
@@ -178,7 +179,7 @@ $ ./gpuq wallet --as lee
 
 ```bash
 $ ./gpuq cancel --as park 1203
-작업 1203번 취소됨 · 반환 30
+작업 1203번 취소됨 · 과금 0분 · 반환 30
 ```
 
 **결과**: `job`은 CANCELLED(과금 0)이 되고, 원장은 HOLD -30, RELEASE +30이며, 잔액은 제출 전과 같다.
@@ -186,7 +187,7 @@ $ ./gpuq cancel --as park 1203
 ### SC-05. 사용량이 적은 학생이 먼저 배정됨
 
 - **사용자**: 학생 lee, seo / 시스템(워커)
-- **상황**: 최근 7일 동안 lee는 1,500분, seo는 300분을 썼다. 두 사람이 비슷한 시각에 일반 작업을 제출했고 GPU는 1장만 비어 있다.
+- **상황**: 최근 7일 동안 lee는 385분, seo는 155분을 썼다. 두 사람이 비슷한 시각에 일반 작업을 제출했고 GPU는 1장만 비어 있다.
 - **목표**: "덜 쓴 사람 먼저" 규칙대로 seo가 먼저 배정되고, lee는 이유를 확인할 수 있음 (REQ-03, REQ-13)
 
 **진행 흐름**
@@ -197,9 +198,10 @@ $ ./gpuq cancel --as park 1203
 **실행 예시**
 
 ```bash
-$ ./gpuq queue --as lee 1210
-작업 1210번 · 단계 3(일반) · 대기 순번 2 · 최근 7일 사용량 1,500분
-앞선 작업: 같은 단계에서 최근 사용량이 더 적은 사용자의 작업 1건
+$ ./gpuq queue --as lee 1203
+작업 1203번 · 단계 3(일반) · 대기 순번 2 · 최근 사용량 385분
+$ ./gpuq queue --as seo 1204
+작업 1204번 · 단계 3(일반) · 대기 순번 1 · 최근 사용량 155분
 ```
 
 **결과**: seo의 작업이 RUNNING, lee의 작업은 QUEUED로 남는다. lee의 작업이 180분 이상 기다리면 2단계로 올라가므로 무한정 밀리지는 않는다(SC-09).
@@ -219,14 +221,15 @@ $ ./gpuq queue --as lee 1210
 **실행 예시**
 
 ```bash
-$ ./gpuq priority request --as park 1206 --reason "ICML 워크숍 마감 12/02 09:00" --deadline "2026-12-02 09:00"
-긴급 신청 7번 등록 · 이번 학기 사용 1/3회
+$ ./gpuq priority request --as park 1205 --reason "ICML 워크숍 마감 12/22 09:00" --deadline "2026-12-22 09:00"
+긴급 신청 1번 등록 · 이번 학기 사용 1/3회
 $ ./gpuq admin priority list --as ta_kim
- req | job  | user | title     | deadline         | reason
------+------+------+-----------+------------------+-------------------------
-   7 | 1206 | park | 논문 실험 | 2026-12-02 09:00 | ICML 워크숍 마감 12/02 …
-$ ./gpuq admin priority approve --as ta_kim 7
-신청 7번 승인됨
+ req | job  | user | title     | est | reason                       | deadline         | requested
+-----+------+------+-----------+-----+------------------------------+------------------+------------------
+ 1   | 1205 | park | 논문 실험 | 30  | ICML 워크숍 마감 12/22 09:00 | 2026-12-22 09:00 | 2026-12-20 21:55
+(1행)
+$ ./gpuq admin priority approve --as ta_kim 1
+신청 1번 승인됨
 ```
 
 **결과**: `priority_request` 1행(APPROVED, decided_by = ta_kim)이 생긴다. 요금은 일반 작업과 같다(설계 결정 D2).
@@ -286,7 +289,7 @@ $ ./gpuq priority request --as choi 1220 --reason "졸업 논문 심사 자료" 
 
 ```bash
 $ ./gpuq queue --as kang 1205
-작업 1205번 · 단계 2(장기 대기, 3시간 4분) · 대기 순번 1
+작업 1205번 · 단계 2(장기 대기) · 대기 순번 1 · 최근 사용량 161분
 ```
 
 **결과**: kang의 작업이 다음 배정 대상이 된다. 사용량 기준 규칙의 한계(많이 쓰는 사람이 계속 밀림)를 이 단계가 보완한다.
@@ -306,11 +309,13 @@ $ ./gpuq queue --as kang 1205
 
 ```bash
 $ ./gpuq worker run gpu2 --once
-[worker-gpu2] 건너뜀: 작업 1230번 (lee, 실행 중 2/2)
-[worker-gpu2] 배정: 작업 1231번 (jung, 단계 3)
+[worker-gpu2] 배정: 작업 1204번 (user_id=5, 예상 5분, 시도 1, 명령 sim:ok:1)
+[worker-gpu2] 완료: 작업 1204번 · 사용 1분 · 반환 4
+$ ./gpuq worker run gpu2 --once
+[worker-gpu2] 대기 작업 없음
 ```
 
-**결과**: lee의 RUNNING 작업은 계속 2개이고, jung의 작업이 RUNNING이 된다.
+**결과**: 1204번(jung)이 배정된다. lee의 세 번째 작업 1203번은 대기열에 있지만 상한에 걸려 배정되지 않고, RUNNING 작업은 계속 2개이다.
 
 ### SC-11. 잘못된 제출 (예외: 잔액 부족, 허용 범위 밖 입력)
 
@@ -450,7 +455,7 @@ $ kill -9 $(pgrep -f "worker run gpu3")
 $ sleep 31 && ./gpuq reclaim
 회수: 작업 1252번 → QUEUED (시도 1/3)
 $ ./gpuq worker run gpu0 --once
-[worker-gpu0] 배정: 작업 1252번 (seo, 시도 2/3)
+[worker-gpu0] 배정: 작업 1252번 (user_id=9, 예상 30분, 시도 2, 명령 sim:hang)
 ```
 
 **결과**: 작업이 대기열로 복귀하고 `attempt_count`가 증가한다. 마지막 실패 시 HOLD -30, RELEASE +30, 과금 0이 된다.
@@ -526,10 +531,12 @@ $ ./gpuq admin semester close --as ta_kim 2026-2
 ```bash
 $ ./gpuq stats fairness --as ta_kim
  user   | priority | jobs | avg_wait_min | max_wait_min
---------+----------+------+--------------+-------------
- choi   | f        |  200 |         46.2 |         89.0
- park   | t        |    3 |          2.1 |          4.0
+--------+----------+------+--------------+--------------
+ ta_kim | False    | 100  | 47.0         | 89.0
+ choi   | False    | 200  | 46.2         | 89.0
+ seo    | False    | 100  | 45.4         | 88.0
  ...
+(9행)
 $ python scripts/explain_compare.py --index ix_job_usage --extra 10000
 job 전체 11,200행 · 최근 7일 종료 931행 · 비교 인덱스 ix_job_usage
 [인덱스 없음]  ->  Seq Scan on job j … Buffers: shared hit=204 … Execution Time: 2.359 ms
@@ -605,7 +612,7 @@ $ ./gpuq audit --as ta_kim
 
 기본 격리 수준은 **READ COMMITTED**입니다. 경쟁이 생기는 곳은 조건부 UPDATE(조건을 커밋된 최신 행으로 다시 평가), 행 잠금, SKIP LOCKED, 제약조건 조합으로 막습니다. SERIALIZABLE을 쓰지 않은 이유는 대기열처럼 충돌이 잦은 작업에서 직렬화 실패와 재시도가 많아지기 때문이고, 위 방법만으로 필요한 규칙을 모두 보장할 수 있기 때문입니다.
 
-**잠금 순서 규칙**: 한 트랜잭션이 여러 행을 잠글 때는 항상 `job` → `wallet` → `semester` 순서로 잠급니다. 같은 테이블의 여러 행은 ID 오름차순으로 잠급니다. 그래도 교착(40P01)이 나면 `run_tx`가 ROLLBACK 후 재시도합니다.
+**잠금 순서 규칙**: 한 트랜잭션이 여러 행을 잠글 때는 항상 `job` → `wallet` → `semester` 순서로 잠급니다. 한 질의로 여러 행을 잠글 때는 ID 오름차순으로 잠급니다. 그래도 교착(40P01)이 나면 `run_tx`가 ROLLBACK 후 재시도합니다.
 
 | 작업 | 트랜잭션 범위 (포함되는 질의 ID) | 격리 수준 · 잠금 방식 | 사용 이유 |
 |---|---|---|---|
@@ -794,7 +801,7 @@ GPU 4장, GPU 1장당 워커 1개, 작업 1개 = GPU 1장. 여러 GPU를 묶는 
 
 ### D6. 잠금 순서와 교착 상태 (4.3 참고)
 
-`job → wallet → semester`, 같은 테이블은 ID 오름차순. SQL을 실제로 돌려 검증하는 과정에서 긴급 신청과 배정 사이의 교착 경로를 발견해 이 규칙을 정했습니다. 재시도(`run_tx`)는 예방이 실패했을 때의 안전망입니다.
+`job → wallet → semester`, 한 질의로 여러 행을 잠글 때는 ID 오름차순. SQL을 실제로 돌려 검증하는 과정에서 긴급 신청과 배정 사이의 교착 경로를 발견해 이 규칙을 정했습니다. 재시도(`run_tx`)는 예방이 실패했을 때의 안전망입니다.
 
 **검증 결과 (TEST-15)**: 두 요청이 잠금 사이에 0.3초씩 머물러 경쟁이 확실히 생기도록 만든 뒤 비교했습니다. 규칙대로(job → wallet) 20회 실행하면 교착 0건, 일부러 순서를 뒤집은 대조군(wallet → job)은 5회 중 5회 모두 PostgreSQL이 교착(40P01)을 감지했습니다. `python scripts/demo_concurrent.py priority_vs_claim --n 20` 과 `--unsafe` 옵션으로 직접 재현할 수 있습니다.
 
@@ -821,4 +828,4 @@ GPU 4장, GPU 1장당 워커 1개, 작업 1개 = GPU 1장. 여러 GPU를 묶는 
 ### 가정과 범위
 
 - 연구실, 인물, 사용 이력은 모두 가상입니다. 실제 GPU 연산과 결제는 하지 않습니다.
-- 응용은 CLI입니다. 웹 화면은 최종 시연 전 여유가 있으면 조회 화면만 추가합니다.
+- 응용은 CLI입니다. 웹 화면은 만들지 않았습니다.
